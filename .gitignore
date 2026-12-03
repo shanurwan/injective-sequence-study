@@ -1,0 +1,6 @@
+bot/bin/
+bot/.sdk-go-pr390/
+bot/go.pr390.mod
+bot/go.pr390.sum
+bot/runs/
+__pycache__/

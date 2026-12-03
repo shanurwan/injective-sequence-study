@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One rejected tx, then a pile-up: sequence recovery in Injective's Go client</title>
+<meta name="description" content="Measured on a local injectived v1.21.0 node: after one CheckTx rejection, sdk-go v1.64.0 loses quote updates until the next block commits. InjectiveLabs/sdk-go#390 removes the cascade.">
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --grid: #e7e7e7; --axis: #c2c2c2;
+  --ring: rgba(11,11,11,0.10);
+  --executed: #257de0; --injected: #dc3c3d; --mismatch: #f18a59; --other: #8a8a8a;
+  --base: #666666; --fix: #257de0;
+  --r10: #84b9f3; --r20: #2370cd; --r40: #0e3d7e;
+  --mempool: #b6d5f8; --playhead: #191919;
+  --code: #f1f1f1;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
+    --ring: rgba(255,255,255,0.10);
+    --executed: #338ced; --injected: #dc3c3d; --mismatch: #f18a59; --other: #9c9c9c;
+    --base: #9c9c9c; --fix: #338ced;
+    --r10: #1757ac; --r20: #338ced; --r40: #9dc8f7;
+    --mempool: #1b3f6e; --playhead: #efefef; --code: #222222;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
+  --ring: rgba(255,255,255,0.10);
+  --executed: #338ced; --injected: #dc3c3d; --mismatch: #f18a59; --other: #9c9c9c;
+  --base: #9c9c9c; --fix: #338ced;
+  --r10: #1757ac; --r20: #338ced; --r40: #9dc8f7;
+  --mempool: #1b3f6e; --playhead: #efefef; --code: #222222;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 28px 20px 64px; }
+h1 { font-size: 28px; line-height: 1.2; margin: 0 0 8px; letter-spacing: -0.01em; }
+h2 { font-size: 19px; margin: 40px 0 6px; }
+h3 { font-size: 15px; margin: 18px 0 4px; }
+p { margin: 8px 0; max-width: 76ch; }
+a { color: var(--fix); }
+.sub { color: var(--ink-2); max-width: 80ch; }
+.meta { color: var(--ink-2); font-size: 13px; margin-top: 10px; }
+.topbar { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+button, select { font: inherit; font-size: 13px; color: var(--ink); background: var(--surface); border: 1px solid var(--ring); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+button[aria-pressed="true"] { border-color: var(--ink); font-weight: 600; }
+.card { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 16px 18px; margin-top: 12px; }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 22px; }
+.tile { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 12px 14px; }
+.tile .v { font-size: 26px; font-weight: 650; line-height: 1.15; }
+.tile .l { color: var(--ink-2); font-size: 13px; margin-top: 4px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.row .lab { color: var(--ink-2); font-size: 13px; margin-right: 2px; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--ink-2); margin: 8px 0 2px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+svg text { fill: var(--ink-2); font: 12px system-ui, -apple-system, "Segoe UI", sans-serif; }
+svg .t-ink { fill: var(--ink); }
+.panel-title { font-weight: 600; font-size: 14px; margin: 10px 0 0; }
+.panel-title .n { color: var(--ink-2); font-weight: 400; }
+.log { font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; background: var(--code); border-radius: 6px; padding: 8px 10px; min-height: 7.6em; white-space: pre-wrap; overflow: hidden; }
+.log .e-injected { color: var(--injected); } .log .e-mismatch { color: var(--ink); font-weight: 600; } .log .e-other { color: var(--ink); font-weight: 600; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--grid); }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--ink-2); font-weight: 600; }
+code { font: 13px ui-monospace, SFMono-Regular, Consolas, monospace; background: var(--code); padding: 1px 4px; border-radius: 4px; }
+pre { font: 12.5px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; background: var(--code); padding: 10px 12px; border-radius: 8px; overflow-x: auto; }
+ol, ul { padding-left: 20px; max-width: 78ch; } li { margin: 4px 0; }
+#tip { position: fixed; pointer-events: none; z-index: 10; background: var(--surface); color: var(--ink); border: 1px solid var(--ring);
+  box-shadow: 0 4px 16px rgba(0,0,0,.12); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; line-height: 1.45; max-width: 360px; display: none; }
+#tip b { font-weight: 600; } #tip .k { color: var(--ink-2); }
+.hidden { display: none; }
+@media (max-width: 760px) { .tiles { grid-template-columns: 1fr 1fr; } .cols { grid-template-columns: 1fr; } }
+@media (forced-colors: active) { .mk { forced-color-adjust: auto; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="topbar">
+    <div>
+      <h1>One rejected tx, then a pile-up</h1>
+      <p class="sub">A market-making key sends quote updates to Injective through the Go client, <code>sdk-go</code>, without waiting for blocks. When one tx is rejected at CheckTx, <code>sdk-go</code> v1.64.0 keeps losing updates until the next block commits. This page replays every run, side by side with <a href="https://github.com/InjectiveLabs/sdk-go/pull/390">sdk-go #390</a>.</p>
+    </div>
+    <button id="theme" title="Switch light or dark">Dark</button>
+  </div>
+  <div class="meta">Measured 3 December 2026 on a single-validator <code>injectived</code> v1.21.0 devnet with mainnet exchange and fee parameters. Wan Nur Shafiqah · <a href="https://github.com/shanurwan/injective-sequence-study">source, data and scripts</a></div>
+
+  <div class="tiles" id="tiles"></div>
+
+  <h2>Updates lost per run</h2>
+  <p>Each run sends quote updates for 30 s at a fixed rate. Each update is one <code>MsgBatchUpdateOrders</code>: cancel all, place 3 orders per side. At 10 s and 20 s the run signs one update below the minimum gas price, so CheckTx rejects it. Those 2 losses are expected. Anything above 2 is the client's doing.</p>
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div class="legend" id="legend-dots"></div>
+      <button id="toggle-table" aria-pressed="false">Show table</button>
+    </div>
+    <div id="dots"></div>
+    <div id="runs-table" class="hidden"></div>
+  </div>
+
+  <h2>What happens after the rejection</h2>
+  <ol id="story"></ol>
+
+  <h2>Replay</h2>
+  <p>Both clients, same rate, same seed, same injected fault, from the moment of the rejection. Each mark is one quote update at the time it was sent, at the sequence it was signed with. sdk-go retries a mismatch once inside the same call, so a vertical pair is one update: a hollow triangle is the attempt that failed, the solid mark is how the other attempt ended. The grey step line is the sequence the chain has committed: the first one a fresh account query returns. The shaded band is our txs waiting in the mempool.</p>
+  <div class="card">
+    <div class="row">
+      <span class="lab">Rate</span><span id="c-rate" class="row"></span>
+      <span class="lab" style="margin-left:10px">Run</span><span id="c-trial" class="row"></span>
+      <span class="lab" style="margin-left:10px">Fault</span><span id="c-fault" class="row"></span>
+      <span style="flex:1"></span>
+      <button id="play">Play</button>
+      <select id="speed" aria-label="Playback speed"><option value="0.25">¼× speed</option><option value="0.1" selected>1⁄10× speed</option><option value="1">real time</option></select>
+    </div>
+    <div class="legend" id="legend-replay"></div>
+    <div class="cols">
+      <div><div class="panel-title" id="t-base"></div><div id="p-base"></div><div class="log" id="l-base"></div></div>
+      <div><div class="panel-title" id="t-fix"></div><div id="p-fix"></div><div class="log" id="l-fix"></div></div>
+    </div>
+  </div>
+
+  <h2>How many it loses: rate × time until the next commit</h2>
+  <p>The cascade lasts until the block holding the key's pending txs commits, because only then does the account query catch up. So the extra losses per fault should be close to the quote rate times that wait. Each dot is one fault in a v1.64.0 run. At 40/s the estimate is within 3 updates; at lower rates it is noisier, and one 20/s fault lost far fewer than estimated.</p>
+  <div class="card">
+    <div class="legend" id="legend-model"></div>
+    <div id="model"></div>
+  </div>
+
+  <h2>Wait mode avoids it, at 2 updates per second</h2>
+  <p id="wait-text"></p>
+
+  <h2>For whoever runs the bot</h2>
+  <ul>
+    <li><b>What it looks like.</b> A burst of <code>account sequence mismatch, expected N, got M</code> errors with M below N, a few hundred milliseconds after any CheckTx rejection: an underpriced fee, a min-notional or tick-size error, insufficient funds. Each failed update also costs a retry round trip.</li>
+    <li><b>What to measure.</b> Updates sent vs updates executed per key, and the count of mismatch errors per CheckTx rejection. In these runs v1.64.0 logged up to <span id="maxcascade"></span> mismatches per rejection at 40/s, and #390 logged none.</li>
+    <li><b>What helps before #390 merges.</b> After a rejection, set the sequence from the node's <code>expected N</code>, not from an account query. Or pause sending until the next block, which costs one block of quotes instead of a burst of failures.</li>
+    <li><b>Why it matters more on mainnet.</b> A rejection is routine for a quoting key, for example when a price moves past a tick or balance limit. With a slower block or a busier mempool, the wait for the commit, and with it the cascade, gets longer.</li>
+  </ul>
+
+  <h2>Method and limits</h2>
+  <ul>
+    <li>One validator on one machine (Intel i7-1265U, 12 threads), all traffic on localhost, no other users in the mempool. Block time 514 ms median (<code>timeout_commit</code> 500 ms).</li>
+    <li>Genesis from <code>chain-stresser</code> 5dbbac2, patched for v1.21.0 (it carries modules v1.21 removed). Exchange and txfees params copied from mainnet on 3 December 2026, with fixed gas on. The quote token is a 6-decimal tokenfactory USDT with mainnet's min notional.</li>
+    <li>Clients: <code>sdk-go</code> v1.64.0 as released, and v1.64.0 with the two commits of #390 applied. Each client signs with its own account. Simulation is off and gas is fixed at 4.3M, above the 4.15M a full requote costs under fixed gas.</li>
+    <li>An update counts as executed if <code>/tx</code> finds it in a block with code 0. One v1.64.0 run at 40/s also lost one update to an RPC connection reset (<code>EOF</code>), counted as lost.</li>
+    <li>Not tested here: multiple validators, network latency, competing traffic, and ASYNC broadcasts. The book went at most <span id="stale"></span> without a fresh ladder in any run, so at these settings the cost is lost updates and error noise, not a long outage.</li>
+  </ul>
+
+  <h2>Reproduce</h2>
+<pre>LAB=~/injlab ./devnet/bootstrap.sh     # injectived v1.21.0 + mainnet params + INJ/USDT market, about 1 minute
+./bot/build.sh                         # quotebench with sdk-go v1.64.0, and with #390 applied
+LAB=~/injlab ./bot/batch.sh            # 20 runs, about 15 minutes
+cd bot && python3 export.py ../results/study.json $(ls runs | grep -E '[0-9]\.jsonl$' | sed 's/\.jsonl$//')
+python3 docs/build.py                  # this page</pre>
+  <p class="meta">Raw events for every run are in <code>results/</code>. Colors: blue = executed, red with × = the injected rejection, orange triangle = sequence mismatch.</p>
+</main>
+<div id="tip" role="tooltip"></div>
+
+<script>
+const DATA = /*DATA*/null;
+const OUT = DATA.outcomes; // executed failed dropped injected mismatch other
+const runs = DATA.runs;
+const find = (mode, client, rate, trial) => runs.find(r => r.mode === mode && r.client === client && r.rate === rate && r.trial === trial);
+const NAME = { "v1.64.0": "sdk-go v1.64.0", "pr390": "with #390" };
+const LABEL = { executed: "Executed", failed: "Failed in block", dropped: "Accepted, never included", injected: "Injected rejection", mismatch: "Sequence mismatch", other: "Other error" };
+const NS = "http://www.w3.org/2000/svg";
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const el = (tag, attrs = {}, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; };
+const fmt = n => n.toLocaleString("en-US");
+
+// ---------- theme ----------
+const themeBtn = document.getElementById("theme");
+function isDark() { const t = document.documentElement.dataset.theme; return t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches; }
+function syncThemeLabel() { themeBtn.textContent = isDark() ? "Light" : "Dark"; }
+themeBtn.onclick = () => { document.documentElement.dataset.theme = isDark() ? "light" : "dark"; syncThemeLabel(); };
+syncThemeLabel();
+
+// ---------- tooltip ----------
+const tip = document.getElementById("tip");
+function showTip(ev, html) { tip.innerHTML = html; tip.style.display = "block"; moveTip(ev); }
+function moveTip(ev) { const w = tip.offsetWidth, h = tip.offsetHeight; let x = ev.clientX + 14, y = ev.clientY + 14;
+  if (x + w > innerWidth - 8) x = ev.clientX - w - 14; if (y + h > innerHeight - 8) y = ev.clientY - h - 14; tip.style.left = x + "px"; tip.style.top = y + "px"; }
+function hideTip() { tip.style.display = "none"; }
+function hover(node, html) { node.addEventListener("mouseenter", e => showTip(e, html())); node.addEventListener("mousemove", moveTip); node.addEventListener("mouseleave", hideTip); }
+
+// ---------- marks: shape carries the outcome as well as color ----------
+function mark(g, out, x, y, r = 4.2, hollow = false) {
+  const color = `var(--${out === "failed" || out === "dropped" ? "other" : out})`;
+  if (out === "injected") {
+    const p = el("path", { d: `M${x - r},${y - r}L${x + r},${y + r}M${x - r},${y + r}L${x + r},${y - r}`, stroke: color, "stroke-width": 2.4, "stroke-linecap": "round", class: "mk" }, g);
+    return p;
+  }
+  if (out === "mismatch") {
+    const h = r * 1.15;
+    return el("path", { d: `M${x},${y - h}L${x + h},${y + h * 0.8}L${x - h},${y + h * 0.8}Z`, fill: hollow ? "var(--surface)" : color, stroke: hollow ? color : "var(--surface)", "stroke-width": hollow ? 1.6 : 1, class: "mk" }, g);
+  }
+  if (out === "other" || out === "failed" || out === "dropped") return el("rect", { x: x - r, y: y - r, width: 2 * r, height: 2 * r, rx: 1, fill: color, stroke: "var(--surface)", "stroke-width": 1, class: "mk" }, g);
+  return el("circle", { cx: x, cy: y, r: r, fill: color, stroke: "var(--surface)", "stroke-width": 1, class: "mk" }, g);
+}
+function legendItem(box, out, text) {
+  const s = document.createElement("span"); const svg = el("svg", { width: 14, height: 14, "aria-hidden": "true" }); mark(svg, out, 7, 7, 4.5);
+  s.appendChild(svg); s.appendChild(document.createTextNode(text)); box.appendChild(s);
+}
+
+// ---------- tiles ----------
+const pipe = runs.filter(r => r.mode === "pipeline");
+const extra = c => pipe.filter(r => r.client === c).reduce((a, r) => a + r.summary.lost - r.summary.injected, 0);
+const worst40 = c => Math.max(...pipe.filter(r => r.client === c && r.rate === 40).map(r => r.summary.lost));
+const waitRun = runs.find(r => r.mode === "wait" && r.client === "v1.64.0");
+const tiles = [
+  [`${extra("v1.64.0")} → ${extra("pr390")}`, `extra quote updates lost across 9 runs, v1.64.0 → with #390, beyond the 18 injected rejections`],
+  [`${worst40("v1.64.0")} → ${worst40("pr390")}`, `updates lost in the worst 30 s run at 40 updates/s`],
+  [(() => { const n = modelPoints().filter(p => p.rate === 40).map(p => p.n); return `${Math.min(...n)}–${Math.max(...n)}`; })(),
+   `extra updates lost per rejection at 40/s: about the quote rate × the wait until the next block commits`],
+  [`${(waitRun.summary.sent / 30).toFixed(1)}/s`, `the ceiling if the bot waits for each block instead, at either client version`],
+];
+document.getElementById("tiles").innerHTML = tiles.map(([v, l]) => `<div class="tile"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
+
+// ---------- dot strip: updates lost per run ----------
+function drawDots() {
+  const box = document.getElementById("dots"); box.innerHTML = "";
+  const W = box.clientWidth || 980, rowH = 26, top = 24, left = 168, right = 24, groups = [10, 20, 40];
+  const max = Math.max(...pipe.map(r => r.summary.lost)); const xmax = Math.ceil((max + 3) / 5) * 5;
+  const H = top + groups.length * (rowH * 2 + 14) + 30;
+  const svg = el("svg", { width: W, height: H, role: "img", "aria-label": "Updates lost per 30 second run, by client and rate" }, box);
+  const x = v => left + (v / xmax) * (W - left - right);
+  for (let v = 0; v <= xmax; v += 5) {
+    el("line", { x1: x(v), x2: x(v), y1: top, y2: H - 26, stroke: "var(--grid)", "stroke-width": 1 }, svg);
+    el("text", { x: x(v), y: H - 10, "text-anchor": "middle" }, svg).textContent = v;
+  }
+  el("text", { x: W - right, y: H - 10, "text-anchor": "end" }, svg).textContent = "";
+  el("line", { x1: x(2), x2: x(2), y1: top, y2: H - 26, stroke: "var(--axis)", "stroke-width": 1, "stroke-dasharray": "3 3" }, svg);
+  el("text", { x: x(2), y: top - 10, "text-anchor": "middle" }, svg).textContent = "2 injected";
+  let y = top;
+  groups.forEach(rate => {
+    ["v1.64.0", "pr390"].forEach((c, i) => {
+      const cy = y + rowH * i + rowH / 2;
+      el("text", { x: 0, y: cy + 4, class: i === 0 ? "t-ink" : "" }, svg).textContent = i === 0 ? `${rate}/s` : "";
+      el("text", { x: 48, y: cy + 4, class: "t-ink" }, svg).textContent = NAME[c];
+      el("line", { x1: left, x2: W - right, y1: cy, y2: cy, stroke: "var(--grid)", "stroke-width": 1 }, svg);
+      const rs = pipe.filter(r => r.client === c && r.rate === rate).sort((a, b) => a.summary.lost - b.summary.lost);
+      const seen = {};
+      rs.forEach(r => {
+        const k = r.summary.lost; seen[k] = (seen[k] || 0) + 1; const dy = (seen[k] - 1) * 7 - (rs.filter(q => q.summary.lost === k).length - 1) * 3.5;
+        const g = el("g", {}, svg);
+        el("circle", { cx: x(k), cy: cy + dy, r: 12, fill: "transparent" }, g);
+        el("circle", { cx: x(k), cy: cy + dy, r: 5.5, fill: `var(--${c === "pr390" ? "fix" : "base"})`, stroke: "var(--surface)", "stroke-width": 2 }, g);
+        const s = r.summary;
+        hover(g, () => `<b>${NAME[c]}, ${rate}/s, run ${r.trial}</b><br>${s.lost} of ${fmt(s.sent)} updates lost<br><span class="k">injected</span> ${s.injected} · <span class="k">mismatch</span> ${s.mismatch}${s.other ? ` · <span class="k">other</span> ${s.other}` : ""}<br><span class="k">CheckTx p50 / p99</span> ${s.checktx_ms_p50} / ${s.checktx_ms_p99} ms`);
+      });
+      // direct label: the run values
+      el("text", { x: W - right, y: cy - 7, "text-anchor": "end" }, svg).textContent = rs.map(r => r.summary.lost).sort((a, b) => a - b).join(", ");
+    });
+    y += rowH * 2 + 14;
+  });
+  el("text", { x: left, y: H - 10, "text-anchor": "start", dx: -left + 48 }, svg).textContent = "updates lost →";
+}
+const lg = document.getElementById("legend-dots");
+lg.innerHTML = `<span><svg width="12" height="12"><circle cx="6" cy="6" r="5" fill="var(--base)"/></svg>sdk-go v1.64.0</span><span><svg width="12" height="12"><circle cx="6" cy="6" r="5" fill="var(--fix)"/></svg>with #390</span><span>one dot per run, 3 runs each</span>`;
+
+function drawTable() {
+  const rows = runs.slice().sort((a, b) => (a.mode > b.mode ? -1 : a.mode < b.mode ? 1 : a.rate - b.rate || a.trial - b.trial || (a.client > b.client ? -1 : 1)));
+  document.getElementById("runs-table").innerHTML = `<table><thead><tr><th>Run</th><th>Mode</th><th>Rate/s</th><th>Sent</th><th>Executed</th><th>Injected</th><th>Mismatch</th><th>Other</th><th>Lost</th><th>CheckTx p50 ms</th><th>p99 ms</th><th>Longest stale book ms</th></tr></thead><tbody>${
+    rows.map(r => { const s = r.summary; return `<tr><td>${NAME[r.client]}, run ${r.trial}</td><td>${r.mode}</td><td>${r.rate}</td><td>${fmt(s.sent)}</td><td>${fmt(s.executed)}</td><td>${s.injected}</td><td>${s.mismatch}</td><td>${s.other}</td><td>${s.lost}</td><td>${s.checktx_ms_p50}</td><td>${s.checktx_ms_p99}</td><td>${fmt(s.longest_stale_ms)}</td></tr>`; }).join("")}</tbody></table>`;
+}
+document.getElementById("toggle-table").onclick = e => {
+  const t = document.getElementById("runs-table"), d = document.getElementById("dots"); const on = t.classList.toggle("hidden") === false;
+  d.classList.toggle("hidden", on); e.target.setAttribute("aria-pressed", on); e.target.textContent = on ? "Show chart" : "Show table";
+};
+drawTable();
+
+// ---------- story, from a real run ----------
+function story() {
+  const r = find("pipeline", "v1.64.0", 40, 3), f = find("pipeline", "pr390", 40, 3);
+  const i = r.tx.findIndex(t => OUT[t[4]] === "injected"), j = f.tx.findIndex(t => OUT[t[4]] === "injected");
+  const inj = r.tx[i], next = r.tx[i + 1]; let n = 0; for (const t of r.tx.slice(i + 1)) { if (OUT[t[4]] === "mismatch") n++; else break; }
+  const end = r.tx[i + 1 + n];
+  const items = [
+    `Update ${inj[0]} is signed with sequence <b>${inj[1]}</b> and a fee below the minimum. The node rejects it at CheckTx, so ${inj[1]} is still free. Injective's node reports this as an error (<code>broadcast error on transaction validation ... insufficient fee</code>), not as a response code.`,
+    `v1.64.0 moved its local sequence forward before sending and never moves it back. Update ${next[0]} is signed with <b>${next[1]}</b>. The node answers <code>expected ${next[5]}</code>.`,
+    `The client retries after an account query. The query returns the <i>committed</i> sequence, <b>${next[6]}</b>, but the key still has txs waiting in the mempool above it. The retry fails with <code>expected ${next[5]}, got ${next[6]}</code>.`,
+    `Every update after that does the same, ${n} in a row at 40/s, ${Math.round(end[2] - inj[2])} ms in all, until the block holding the pending txs commits. Then the query catches up: update ${end[0]}'s first attempt (${end[1]}) still fails, and its retry, signed with ${end[9]}, lands.`,
+    `With #390 the rejection frees the sequence: update ${f.tx[j + 1][0]} is signed with <b>${f.tx[j + 1][1]}</b>, the same one, and executes in block ${f.tx[j + 1][7]}. When a mismatch does happen, #390 resyncs to the node's <code>expected N</code>, which counts the mempool, instead of the committed sequence.`,
+  ];
+  document.getElementById("story").innerHTML = items.map(s => `<li>${s}</li>`).join("");
+}
+story();
+
+// ---------- replay ----------
+const state = { rate: 40, trial: 3, fault: 0, t: null, playing: false };
+const WIN = [-150, 1100]; // ms around the injected rejection
+function buttons(id, values, key, label) {
+  const box = document.getElementById(id); box.innerHTML = "";
+  values.forEach(v => { const b = document.createElement("button"); b.textContent = label(v); b.setAttribute("aria-pressed", state[key] === v);
+    b.onclick = () => { state[key] = v; buttons(id, values, key, label); stop(); state.t = null; drawReplay(); }; box.appendChild(b); });
+}
+buttons("c-rate", [10, 20, 40], "rate", v => `${v}/s`);
+buttons("c-trial", [1, 2, 3], "trial", v => `${v}`);
+buttons("c-fault", [0, 1], "fault", v => v === 0 ? "at 10 s" : "at 20 s");
+const lr = document.getElementById("legend-replay");
+["executed", "injected", "mismatch", "other"].forEach(o => legendItem(lr, o, LABEL[o]));
+(() => { const s = document.createElement("span"); const svg = el("svg", { width: 14, height: 14 }); mark(svg, "mismatch", 7, 7, 4.5, true); s.appendChild(svg); s.appendChild(document.createTextNode("failed attempt, same update")); lr.appendChild(s); })();
+(() => { const s = document.createElement("span"); s.innerHTML = `<svg width="18" height="10"><path d="M0,7H8V3H18" fill="none" stroke="var(--ink-2)" stroke-width="2"/></svg>committed sequence`; lr.appendChild(s); })();
+(() => { const s = document.createElement("span"); s.innerHTML = `<svg width="14" height="10"><rect width="14" height="10" fill="var(--mempool)"/></svg>our txs in the mempool`; lr.appendChild(s); })();
+
+function panel(run, boxId, titleId, logId) {
+  const box = document.getElementById(boxId); box.innerHTML = "";
+  const inj = run.tx.filter(t => OUT[t[4]] === "injected")[state.fault]; const t0 = inj[2];
+  const tx = run.tx.filter(t => t[2] - t0 >= WIN[0] && t[2] - t0 <= WIN[1]);
+  const seqs = tx.flatMap(t => [t[1], t[6], t[9]].filter(v => v != null));
+  const blocks = run.blocks.filter(b => b[0] - t0 >= WIN[0] - 600 && b[0] - t0 <= WIN[1]);
+  blocks.forEach(b => seqs.push(b[2]));
+  const lo = Math.min(...seqs) - 1, hi = Math.max(...seqs) + 1;
+  const W = box.clientWidth || 480, top = 10, left = 46, right = 8, plotH = 220, memH = 44, H = top + plotH + 12 + memH + 26;
+  const svg = el("svg", { width: W, height: H, role: "img", "aria-label": `${NAME[run.client]}: sequence signed per update around the injected rejection` }, box);
+  const x = ms => left + ((ms - t0 - WIN[0]) / (WIN[1] - WIN[0])) * (W - left - right);
+  const y = s => top + plotH - ((s - lo) / (hi - lo)) * plotH;
+  // grid + y ticks
+  const step = Math.max(1, Math.ceil((hi - lo) / 8));
+  for (let s = Math.ceil(lo); s <= hi; s += step) { el("line", { x1: left, x2: W - right, y1: y(s), y2: y(s), stroke: "var(--grid)" }, svg); el("text", { x: left - 6, y: y(s) + 4, "text-anchor": "end" }, svg).textContent = s; }
+  el("text", { x: 2, y: top - 0, "font-size": 11 }, svg).textContent = "";
+  for (let ms = 0; ms <= WIN[1]; ms += 250) { el("line", { x1: x(t0 + ms), x2: x(t0 + ms), y1: top, y2: top + plotH, stroke: "var(--grid)" }, svg);
+    el("text", { x: x(t0 + ms), y: H - 6, "text-anchor": "middle" }, svg).textContent = ms === 0 ? "rejection" : `+${ms} ms`; }
+  // blocks: vertical hairlines at commit time, labeled with height
+  blocks.filter(b => b[0] - t0 >= WIN[0]).forEach(b => { el("line", { x1: x(b[0]), x2: x(b[0]), y1: top, y2: top + plotH + 12 + memH, stroke: "var(--axis)", "stroke-dasharray": "2 3" }, svg);
+    if (x(b[0]) < W - right - 70) el("text", { x: x(b[0]) + 3, y: top + 10, "font-size": 11 }, svg).textContent = `block ${b[1]}`; });
+  // committed step line
+  let d = ""; let prev = null;
+  blocks.forEach((b, i) => { const bx = Math.max(left, x(b[0])); if (i === 0) d += `M${left},${y(b[2])}`; else d += `H${bx}V${y(b[2])}`; prev = b; });
+  d += `H${W - right}`;
+  el("path", { d, fill: "none", stroke: "var(--ink-2)", "stroke-width": 2 }, svg);
+  // mempool lane
+  const my = top + plotH + 12; const mem = run.mempool.filter(m => m[0] - t0 >= WIN[0] && m[0] - t0 <= WIN[1]);
+  const mmax = Math.max(4, ...mem.map(m => m[1]));
+  el("text", { x: left + 4, y: my + 10, "font-size": 11, stroke: "var(--surface)", "stroke-width": 3, "paint-order": "stroke" }, svg).textContent = "our txs in the mempool";
+  if (mem.length) { let p = `M${x(mem[0][0])},${my + memH}`; mem.forEach(m => p += `L${x(m[0])},${my + memH - (m[1] / mmax) * memH}`); p += `L${x(mem[mem.length - 1][0])},${my + memH}Z`;
+    el("path", { d: p, fill: "var(--mempool)", stroke: "none" }, svg); }
+  el("line", { x1: left, x2: W - right, y1: my + memH, y2: my + memH, stroke: "var(--axis)" }, svg);
+  el("text", { x: W - right, y: my + 10, "text-anchor": "end", "font-size": 11 }, svg).textContent = `peak ${Math.max(0, ...mem.map(m => m[1]))} txs`;
+  // marks
+  const g = el("g", {}, svg); const nodes = [];
+  tx.forEach(t => {
+    const out = OUT[t[4]]; const grp = el("g", {}, g);
+    if (out === "mismatch" && t[6] != null) { el("line", { x1: x(t[2]), x2: x(t[2]), y1: y(t[1]), y2: y(t[6]), stroke: "var(--mismatch)", "stroke-width": 1, opacity: .6 }, grp); mark(grp, "mismatch", x(t[2]), y(t[6]), 3.6, true); }
+    const ys = t[9] != null ? t[9] : t[1];
+    if (t[9] != null) { el("line", { x1: x(t[2]), x2: x(t[2]), y1: y(t[1]), y2: y(t[9]), stroke: "var(--executed)", "stroke-width": 1, opacity: .6 }, grp); mark(grp, "mismatch", x(t[2]), y(t[1]), 3.6, true); }
+    el("circle", { cx: x(t[2]), cy: y(ys), r: 9, fill: "transparent" }, grp);
+    mark(grp, out, x(t[2]), y(ys));
+    hover(grp, () => {
+      let s = `<b>Update ${t[0]}</b> · ${LABEL[out]}<br><span class="k">sent</span> ${t[2] - t0 >= 0 ? "+" : ""}${Math.round(t[2] - t0)} ms · <span class="k">answered after</span> ${Math.round(t[3] - t[2])} ms<br><span class="k">signed with sequence</span> ${t[1]}`;
+      if (out === "mismatch") s += `<br>node expected ${t[5]}; the retry resynced to ${t[6]} and failed too`;
+      if (t[9] != null) s += `<br>first attempt rejected (sequence mismatch); the retry, signed with ${t[9]}, executed in block ${t[7]}`;
+      else if (out === "executed") s += `<br><span class="k">executed in block</span> ${t[7]}`;
+      if (t[8]) s += `<br><span class="k">${t[8].replace(/</g, "&lt;")}</span>`;
+      return s;
+    });
+    nodes.push([t[2], grp]);
+  });
+  const ph = el("line", { x1: 0, x2: 0, y1: top, y2: my + memH, stroke: "var(--playhead)", "stroke-width": 1.5, opacity: 0 }, svg);
+  const s = run.summary; const win = tx.filter(t => t[2] >= t0);
+  const lost = win.filter(t => OUT[t[4]] !== "executed").length;
+  document.getElementById(titleId).innerHTML = `${NAME[run.client]} <span class="n">· ${lost} of ${win.length} updates in this window lost · ${s.lost} in the run</span>`;
+  return { t0, nodes, ph, x, tx, logId, run };
+}
+let panels = [];
+function drawReplay() {
+  panels = [panel(find("pipeline", "v1.64.0", state.rate, state.trial), "p-base", "t-base", "l-base"),
+            panel(find("pipeline", "pr390", state.rate, state.trial), "p-fix", "t-fix", "l-fix")];
+  setTime(state.t == null ? WIN[1] : state.t);
+}
+function setTime(rel) {
+  state.t = rel;
+  panels.forEach(p => {
+    p.nodes.forEach(([ts, g]) => g.setAttribute("opacity", ts - p.t0 <= rel ? 1 : 0.12));
+    const done = rel >= WIN[1];
+    p.ph.setAttribute("x1", p.x(p.t0 + rel)); p.ph.setAttribute("x2", p.x(p.t0 + rel)); p.ph.setAttribute("opacity", done ? 0 : 0.7);
+    const shown = p.tx.filter(t => t[2] - p.t0 <= rel && t[2] - p.t0 >= -60).slice(-6);
+    document.getElementById(p.logId).innerHTML = shown.map(t => {
+      const out = OUT[t[4]]; const rel = Math.round(t[2] - p.t0); const at = (rel >= 0 ? "+" : "") + rel + " ms";
+      let msg = out === "executed" ? (t[9] != null ? `seq ${t[1]}  rejected; retry ${t[9]} executed, block ${t[7]}` : `seq ${t[1]}  executed, block ${t[7]}`) : out === "injected" ? `seq ${t[1]}  REJECTED  insufficient fee (injected)` :
+        out === "mismatch" ? `seq ${t[1]}  REJECTED  expected ${t[5]}; retry ${t[6]} rejected` : `seq ${t[1]}  ${LABEL[out]}`;
+      return `<span class="e-${out}">${at.padStart(8)}  #${t[0]}  ${msg}</span>`;
+    }).join("\n");
+  });
+}
+let raf = null, last = 0;
+function stop() { state.playing = false; cancelAnimationFrame(raf); document.getElementById("play").textContent = "Play"; }
+document.getElementById("play").onclick = () => {
+  if (state.playing) return stop();
+  state.playing = true; document.getElementById("play").textContent = "Pause";
+  if (state.t == null || state.t >= WIN[1]) state.t = WIN[0];
+  last = performance.now();
+  const tick = now => { const sp = +document.getElementById("speed").value; const t = state.t + (now - last) * sp; last = now;
+    if (t >= WIN[1]) { setTime(WIN[1]); stop(); return; } setTime(t); raf = requestAnimationFrame(tick); };
+  raf = requestAnimationFrame(tick);
+};
+drawReplay();
+
+// ---------- model: observed vs rate × wait for commit ----------
+function modelPoints() {
+  const pts = [];
+  pipe.filter(r => r.client === "v1.64.0").forEach(r => {
+    r.tx.forEach((t, i) => {
+      if (OUT[t[4]] !== "injected") return;
+      let n = 0; for (const u of r.tx.slice(i + 1)) { if (OUT[u[4]] === "mismatch" || OUT[u[4]] === "other") n++; else break; }
+      const before = r.tx.slice(Math.max(0, i - 80), i).filter(u => OUT[u[4]] === "executed" && u[7] != null);
+      const hmax = Math.max(...before.map(u => u[7])); const b = r.blocks.find(b => b[1] >= hmax);
+      const wait = b ? b[0] - t[2] : 0; pts.push({ rate: r.rate, trial: r.trial, fault: t[2], n, wait, est: Math.max(0, r.rate * wait / 1000) });
+    });
+  });
+  return pts;
+}
+function drawModel() {
+  const box = document.getElementById("model"); box.innerHTML = ""; const pts = modelPoints();
+  const W = Math.min(box.clientWidth || 600, 620), H = 330, left = 46, right = 16, top = 10, bottom = 40;
+  const m = Math.ceil(Math.max(...pts.map(p => Math.max(p.n, p.est))) / 5) * 5 + 2;
+  const svg = el("svg", { width: W, height: H, role: "img", "aria-label": "Observed extra losses per rejection against rate times commit wait" }, box);
+  const x = v => left + (v / m) * (W - left - right), y = v => top + (H - top - bottom) - (v / m) * (H - top - bottom);
+  for (let v = 0; v <= m; v += 5) { el("line", { x1: x(v), x2: x(v), y1: top, y2: H - bottom, stroke: "var(--grid)" }, svg); el("text", { x: x(v), y: H - bottom + 16, "text-anchor": "middle" }, svg).textContent = v;
+    el("line", { x1: left, x2: W - right, y1: y(v), y2: y(v), stroke: "var(--grid)" }, svg); el("text", { x: left - 6, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = v; }
+  el("line", { x1: x(0), y1: y(0), x2: x(m), y2: y(m), stroke: "var(--axis)", "stroke-dasharray": "4 4" }, svg);
+  el("text", { x: x(m) - 4, y: y(m) + 14, "text-anchor": "end" }, svg).textContent = "observed = estimate";
+  el("text", { x: (left + W - right) / 2, y: H - 6, "text-anchor": "middle" }, svg).textContent = "estimate: quote rate × time until the pending txs' block commits";
+  el("text", { x: 4, y: top + 4, "font-size": 11, transform: `rotate(-90 12 ${top + 70})`, dx: -110 }, svg).textContent = "";
+  el("text", { x: left + 4, y: top + 12 }, svg).textContent = "observed extra updates lost ↑";
+  pts.forEach(p => { const g = el("g", {}, svg); el("circle", { cx: x(p.est), cy: y(p.n), r: 11, fill: "transparent" }, g);
+    el("circle", { cx: x(p.est), cy: y(p.n), r: 5.5, fill: `var(--r${p.rate})`, stroke: "var(--surface)", "stroke-width": 2 }, g);
+    hover(g, () => `<b>${p.rate}/s, run ${p.trial}, fault at ${(p.fault / 1000).toFixed(1)} s</b><br><span class="k">observed</span> ${p.n} extra lost<br><span class="k">estimate</span> ${p.rate}/s × ${Math.round(p.wait)} ms = ${p.est.toFixed(1)}`); });
+  document.getElementById("legend-model").innerHTML = [10, 20, 40].map(r => `<span><svg width="12" height="12"><circle cx="6" cy="6" r="5" fill="var(--r${r})"/></svg>${r} updates/s</span>`).join("") + `<span>one dot per injected rejection, v1.64.0 runs</span>`;
+}
+drawModel();
+
+// ---------- wait mode, staleness ----------
+(() => { const a = find("wait", "v1.64.0", 10, 1), b = find("wait", "pr390", 10, 1);
+  document.getElementById("wait-text").innerHTML = `With <code>SyncBroadcastMsg</code>, which sends the next update only after the previous one is in a block, both clients lost only the 2 injected txs (v1.64.0: ${a.summary.lost} of ${a.summary.sent}, #390: ${b.summary.lost} of ${b.summary.sent}). The price: each update waits a block, ${a.summary.checktx_ms_p50} ms at the median, so the key sends ${(a.summary.sent / 30).toFixed(2)} updates per second however fast it wants to quote. Even here v1.64.0 is not clean: the update after each rejection failed once and landed on its retry (${a.summary.retried} of 2), one extra round trip each. With #390 it went through first time. Waiting for blocks is why the cascade stays small; it is also why market makers pipeline.`;
+  document.getElementById("maxcascade").textContent = Math.max(...modelPoints().map(p => p.n));
+  document.getElementById("stale").textContent = `${Math.max(...pipe.map(r => r.summary.longest_stale_ms))} ms`; })();
+
+let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { drawDots(); drawReplay(); drawModel(); }, 150); });
+drawDots();
+</script>
+</body>
+</html>
