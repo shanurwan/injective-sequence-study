@@ -73,9 +73,45 @@ cd .. && python3 docs/build.py       # the replay page
 `results/raw/` holds every event the bot and the node sampler recorded; `results/study.json` is the
 export the page and the tables above come from.
 
+## The EVM side: geth and Injective compared
+
+Injective also takes Ethereum txs on JSON-RPC, and the same question applies there. `evm/` asks it with
+go-ethereum v1.17.11's `ethclient`, against a stock geth 1.17.11 `--dev` node (1 s blocks, minimum gas
+price 20 gwei) and against the lab chain's EVM endpoint. Plain transfers, signed with lab account t7.
+
+| | geth 1.17.11 | Injective v1.21.0 |
+|---|---|---|
+| Pending nonce counts txs still in the mempool | yes | yes |
+| Underpriced tx rejected, nonce free for the next tx | yes | yes |
+| Tx one nonce ahead | queued, runs once the gap is filled | refused: `invalid nonce` (code 3) |
+| Cosmos and EVM txs from one key | n/a | share one sequence; a Cosmos tx moves the EVM nonce |
+
+Then 300 txs at 20/s with 2 underpriced, sending each as soon as the node accepts the previous one.
+Txs lost per run, 3 runs each, every geth run on a fresh node:
+
+| Nonce strategy | geth 1.17.11 | Injective v1.21.0 |
+|---|---|---|
+| Ask the node for the pending nonce before each tx (go-ethereum's default) | 2, 2, 2 | 7, 6, 4 |
+| Count locally, never step back, resync on a nonce error | 200, 200, 200 | 4, 4, 4 |
+| Count locally, step back when the node rejects the tx (the #390 rule) | 2, 2, 2 | 2, 2, 2 |
+
+- On geth, a client that does not step back loses every tx after the first rejection, and no call returns
+  an error: geth accepts each tx into its queue, waiting for a nonce that never comes. It is the EVM form
+  of the case #390 fixes.
+- Injective refuses the gap, so the client hears about it and recovers in a couple of txs.
+- On Injective the pending nonce sometimes misses a tx the node accepted a moment earlier, so asking for
+  it before every tx resends a nonce already in use (`tx already in mempool` here, because the probe's
+  txs at one nonce are identical). geth's never did in these runs.
+- A key that quotes through the exchange module and also sends EVM txs has one sequence for both, so
+  each client needs to know about the other's txs.
+
+`evm/results/` holds the output of `LAB=~/injlab ./evm/run.sh` (about 10 minutes). An earlier batch with the same
+probe gave the same geth numbers and, on Injective, 8, 4, 4 and 26, 4, 4 for the first two strategies.
+
 ## Limits
 
-Single validator, no network latency, no competing traffic, SYNC broadcasts only. On a busier chain the
+Single validator, no network latency, no competing traffic, SYNC broadcasts only. The EVM runs use plain
+transfers and a single geth `--dev` node, not a geth network. On a busier chain the
 wait for the commit is longer, so the burst would be too, but that is not measured here.
 
 ## License
