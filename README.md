@@ -73,6 +73,23 @@ cd .. && python3 docs/build.py       # the replay page
 `results/raw/` holds every event the bot and the node sampler recorded; `results/study.json` is the
 export the page and the tables above come from.
 
+## On mainnet: how market makers quote today
+
+`mainnet/scan.py` read every order message in 600 mainnet blocks (194,450,413 to 194,451,012, about
+6 minutes on 4 December 2026) from the public LCD; `mainnet/summary.json` has the counts, without addresses.
+
+- 3,054 order txs out of 9,513 txs. 98.5% of the 2,111 batch updates came through authz keys.
+- 380 accounts placed or cancelled orders, through 449 keys. Five spread their orders over several keys
+  (29, 17, 12, 11 and 5); the 29-key one sent at most 64 txs from any one key. The busiest single key sent
+  764 txs (2.1/s), with 2 or more in the same block in 263 of the 600 blocks: the pipelined case above.
+- 2 batch updates (cancel 2 and place 2 post-only derivative orders, through authz) asked for 936,600 gas
+  and needed 1,171,558: `out of gas in location: fixed-gas batch create derivative limit order`. They
+  passed CheckTx, used their sequence and paid their fee in the block, and placed no orders. Under fixed gas
+  the cost is set almost entirely by what the message contains, so a shortfall could be refused at CheckTx
+  instead.
+- The median batch update asked for 2.05M gas and used 1.52M. Order txs asked for 12M gas per block on
+  average, against the 150M block limit.
+
 ## The EVM side: geth and Injective compared
 
 Injective also takes Ethereum txs on JSON-RPC, and the same question applies there. `evm/` asks it with

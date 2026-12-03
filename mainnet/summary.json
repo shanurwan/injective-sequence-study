@@ -1,0 +1,73 @@
+{
+ "range": {
+  "from_height": 194450413,
+  "to_height": 194451012,
+  "blocks_read": 600,
+  "all_txs": 9513
+ },
+ "order_txs": 3054,
+ "by_type": [
+  [
+   "MsgBatchUpdateOrders",
+   2111
+  ],
+  [
+   "MsgCreateDerivativeLimitOrder",
+   570
+  ],
+  [
+   "MsgCreateSpotLimitOrder",
+   360
+  ],
+  [
+   "MsgCancelSpotOrder",
+   330
+  ],
+  [
+   "MsgCancelDerivativeOrder",
+   8
+  ]
+ ],
+ "batch_updates_via_authz_pct": 98.5,
+ "owners": 380,
+ "signing_keys": 449,
+ "owners_with_several_keys": {
+  "count": 5,
+  "keys_each": [
+   29,
+   17,
+   12,
+   11,
+   5
+  ]
+ },
+ "max_txs_on_one_key_of_largest_multi_key_owner": 64,
+ "busiest_key": {
+  "txs": 764,
+  "per_second": 2.06,
+  "blocks_with_2_or_more": 263,
+  "most_in_one_block": 6
+ },
+ "failed_in_block": {
+  "post-only order exceeds top of book price": 18,
+  "out of gas": 2
+ },
+ "out_of_gas": [
+  {
+   "gas_wanted": 936600,
+   "gas_used": 1171558,
+   "type": "MsgBatchUpdateOrders",
+   "authz": true
+  },
+  {
+   "gas_wanted": 936600,
+   "gas_used": 1171558,
+   "type": "MsgBatchUpdateOrders",
+   "authz": true
+  }
+ ],
+ "batch_gas_wanted_median": 2045000,
+ "batch_gas_used_median": 1516085,
+ "gas_wanted_per_block_M": 12.03,
+ "block_seconds_assumed": 0.617
+}

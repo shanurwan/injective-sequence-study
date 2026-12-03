@@ -143,6 +143,44 @@ ol, ul { padding-left: 20px; max-width: 78ch; } li { margin: 4px 0; }
     <li><b>Why it matters more on mainnet.</b> A rejection is routine for a quoting key, for example when a price moves past a tick or balance limit. With a slower block or a busier mempool, the wait for the commit, and with it the cascade, gets longer.</li>
   </ul>
 
+  <h2>On mainnet: how market makers quote today</h2>
+  <p>Every order message in 600 mainnet blocks (heights 194,450,413 to 194,451,012, about 6 minutes on 4 December 2026), read from the public LCD. Counts only; <code>mainnet/summary.json</code> has no addresses.</p>
+  <div class="card">
+    <table>
+      <thead><tr><th>What</th><th>Seen</th></tr></thead>
+      <tbody>
+        <tr><td>Order txs (of 9,513 txs in all)</td><td>3,054</td></tr>
+        <tr><td>Batch updates sent through authz keys</td><td>98.5% of 2,111</td></tr>
+        <tr><td>Accounts placing or cancelling orders / keys signing for them</td><td>380 / 449</td></tr>
+        <tr><td>Accounts that spread their orders over several keys</td><td>5, using 29, 17, 12, 11 and 5 keys; the 29-key one sent at most 64 txs from any one key</td></tr>
+        <tr><td>Busiest single key</td><td>764 txs (2.1/s), 2 or more in the same block in 263 of the 600 blocks, up to 6 in one</td></tr>
+        <tr><td>Order txs that failed in the block</td><td>18 post-only orders that crossed the book; 2 out of gas</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <ul>
+    <li><b>Keys.</b> The accounts with the most order flow either spread it across many keys, each sending a tx every few blocks, or pipeline it through one key. The first costs a set of grants, funded keys and the ordering between them; the second is the case where v1.64.0 loses a burst of updates after any CheckTx rejection.</li>
+    <li><b>Fixed gas.</b> Both out-of-gas txs were authz batch updates that cancel 2 derivative orders and place 2 post-only ones, from two accounts that otherwise send identical txs. Each asked for 936,600 gas and needed 1,171,558 (<code>out of gas in location: fixed-gas batch create derivative limit order</code>). They passed CheckTx, used their sequence and paid their fee in the block, and placed no orders. Under fixed gas the cost is set almost entirely by what the message contains (the same tx shape used the same gas within 40 in this sample), so a shortfall could be refused at CheckTx, where it costs the sender nothing and the client hears about it at once.</li>
+    <li><b>Headroom.</b> The median batch update asked for 2.05M gas and used 1.52M. Order txs asked for 12M gas per block on average, against a 150M block limit.</li>
+  </ul>
+
+  <h2>The EVM side: geth and Injective compared</h2>
+  <p>The same question with go-ethereum v1.17.11's <code>ethclient</code>, against a stock geth 1.17.11 <code>--dev</code> node and the lab chain's EVM endpoint: 300 txs at 20/s, 2 underpriced, 3 runs each (<code>evm/</code>).</p>
+  <div class="card">
+    <table>
+      <thead><tr><th>Nonce strategy</th><th>geth 1.17.11: txs lost</th><th>Injective v1.21.0: txs lost</th></tr></thead>
+      <tbody>
+        <tr><td>Ask the node for the pending nonce before each tx (go-ethereum's default)</td><td>2, 2, 2</td><td>7, 6, 4</td></tr>
+        <tr><td>Count locally, never step back, resync on a nonce error</td><td>200, 200, 200</td><td>4, 4, 4</td></tr>
+        <tr><td>Count locally, step back when the node rejects the tx (the #390 rule)</td><td>2, 2, 2</td><td>2, 2, 2</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <ul>
+    <li>geth queues a tx one nonce ahead, so a client that does not step back loses every tx after the first rejection, and no call returns an error. Injective refuses the gap (<code>invalid nonce</code>), so the client hears about it.</li>
+    <li>On Injective a Cosmos tx and an EVM tx from one key share one sequence, and the pending nonce sometimes misses a tx the node accepted a moment earlier.</li>
+  </ul>
+
   <h2>Method and limits</h2>
   <ul>
     <li>One validator on one machine (Intel i7-1265U, 12 threads), all traffic on localhost, no other users in the mempool. Block time 514 ms median (<code>timeout_commit</code> 500 ms).</li>
