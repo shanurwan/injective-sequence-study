@@ -1,0 +1,41 @@
+{
+ "blocks_read": 172,
+ "accounts": [
+  {
+   "keys": 29,
+   "blocks_with_2plus_keys": 126,
+   "updates": 407,
+   "markets": 29,
+   "max_markets_per_key": 1,
+   "max_keys_per_market": 1,
+   "blocks_with_2plus_keys_on_one_market": 0
+  },
+  {
+   "keys": 17,
+   "blocks_with_2plus_keys": 39,
+   "updates": 138,
+   "markets": 32,
+   "max_markets_per_key": 3,
+   "max_keys_per_market": 1,
+   "blocks_with_2plus_keys_on_one_market": 0
+  },
+  {
+   "keys": 11,
+   "blocks_with_2plus_keys": 31,
+   "updates": 72,
+   "markets": 10,
+   "max_markets_per_key": 1,
+   "max_keys_per_market": 1,
+   "blocks_with_2plus_keys_on_one_market": 0
+  },
+  {
+   "keys": 10,
+   "blocks_with_2plus_keys": 1,
+   "updates": 2,
+   "markets": 2,
+   "max_markets_per_key": 1,
+   "max_keys_per_market": 1,
+   "blocks_with_2plus_keys_on_one_market": 0
+  }
+ ]
+}

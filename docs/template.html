@@ -164,6 +164,31 @@ ol, ul { padding-left: 20px; max-width: 78ch; } li { margin: 4px 0; }
     <li><b>Headroom.</b> The median batch update asked for 2.05M gas and used 1.52M. Order txs asked for 12M gas per block on average, against a 150M block limit.</li>
   </ul>
 
+  <h2>More keys do not make one market faster</h2>
+  <p>The accounts above that use many keys give each market its own key. In the 172 blocks where one of them sent batch updates from two or more keys (read from Injective's public explorer API, <code>mainnet/markets.py</code>), the 29-key account quoted 29 markets, one key each, and the 17-key one quoted 32 markets, up to 3 per key. Every market was quoted by exactly one key, and in none of those blocks did two keys of one account update the same market.</p>
+  <p>The lab shows why. One account quotes one market three ways, 30 s per run with 2 updates signed below the minimum gas price, 3 runs each: one key sending each update as soon as CheckTx accepts the previous one, with and without #390, and a pool of authz grantee keys on v1.64.0, each sending one <code>MsgExec</code> and waiting for its block (<code>bot/pool.go</code>, <code>bot/order.py</code>).</p>
+  <div class="card">
+    <table>
+      <thead><tr><th>How one account quotes one market</th><th>Target</th><th>Executed per s</th><th>Lost, apart from the 2 injected</th><th>Blocks ending on an older ladder</th></tr></thead>
+      <tbody>
+        <tr><td>1 key, v1.64.0</td><td>20/s</td><td>19.6 to 19.9</td><td>10, 3, 8</td><td>0 of 59</td></tr>
+        <tr><td>1 key, v1.64.0 + #390</td><td>20/s</td><td>19.9 to 20.0</td><td>0, 0, 0</td><td>0 of 59 to 60</td></tr>
+        <tr><td>16 keys, v1.64.0</td><td>20/s</td><td>19.6 to 19.7</td><td>0, 0, 0</td><td>49 to 55 of 57 to 59</td></tr>
+        <tr><td>1 key, v1.64.0</td><td>40/s</td><td>39.3 to 39.8</td><td>3, 21, 12</td><td>0 of 55 to 59</td></tr>
+        <tr><td>1 key, v1.64.0 + #390</td><td>40/s</td><td>40.0</td><td>0, 0, 0</td><td>0 of 58 to 59</td></tr>
+        <tr><td>4 keys, v1.64.0</td><td>40/s</td><td>7.5 to 7.8</td><td>0, 0, 0</td><td>44 to 49 of 58 to 59</td></tr>
+        <tr><td>8 keys, v1.64.0</td><td>40/s</td><td>15.3 to 15.5</td><td>0, 0, 0</td><td>50 to 54 of 58 to 59</td></tr>
+        <tr><td>16 keys, v1.64.0</td><td>40/s</td><td>30.3 to 30.8</td><td>0, 0, 0</td><td>50 to 56 of 57 to 58</td></tr>
+        <tr><td>24 keys, v1.64.0</td><td>40/s</td><td>39.2 to 39.6</td><td>0, 0, 0</td><td>50 to 55 of 57 to 58</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <ul>
+    <li><b>Rate.</b> A key that waits for its block sends about 1.9 updates/s, so keeping up with 40/s took 24 keys. None lost an update beyond the injected ones.</li>
+    <li><b>Order.</b> Txs from different keys execute in the order the block puts them in, not the order they were sent. Injective matches at the end of the block, so the market sees the ladder from the account's last update in the block. With several keys that was older than an update already executed in 75% to 97% of blocks; when the keys kept up with the rate it was a median 226 to 299 ms older, up to about 0.5 s.</li>
+    <li><b>One key.</b> A key keeps its updates in order through its sequence. With v1.64.0 it loses a run of updates after each rejection; with #390 it quoted 40 updates/s, lost only the 2 injected txs and never left an older ladder resting. A market's quote rate depends on how one key handles its sequence.</li>
+  </ul>
+
   <h2>The EVM side: geth and Injective compared</h2>
   <p>The same question with go-ethereum v1.17.11's <code>ethclient</code>, against a stock geth 1.17.11 <code>--dev</code> node and the lab chain's EVM endpoint: 300 txs at 20/s, 2 underpriced, 3 runs each (<code>evm/</code>).</p>
   <div class="card">
@@ -187,6 +212,7 @@ ol, ul { padding-left: 20px; max-width: 78ch; } li { margin: 4px 0; }
     <li>Genesis from <code>chain-stresser</code> 5dbbac2, patched for v1.21.0 (it carries modules v1.21 removed). Exchange and txfees params copied from mainnet on 3 December 2026, with fixed gas on. The quote token is a 6-decimal tokenfactory USDT with mainnet's min notional.</li>
     <li>Clients: <code>sdk-go</code> v1.64.0 as released, and v1.64.0 with the two commits of #390 applied. Each client signs with its own account. Simulation is off and gas is fixed at 4.3M, above the 4.15M a full requote costs under fixed gas.</li>
     <li>An update counts as executed if <code>/tx</code> finds it in a block with code 0. One v1.64.0 run at 40/s also lost one update to an RPC connection reset (<code>EOF</code>), counted as lost.</li>
+    <li>With one validator the same node proposes every block; on mainnet the order of txs inside a block depends on the proposer, which is not measured here.</li>
     <li>Not tested here: multiple validators, network latency, competing traffic, and ASYNC broadcasts. The book went at most <span id="stale"></span> without a fresh ladder in any run, so at these settings the cost is lost updates and error noise, not a long outage.</li>
   </ul>
 
@@ -195,7 +221,9 @@ ol, ul { padding-left: 20px; max-width: 78ch; } li { margin: 4px 0; }
 ./bot/build.sh                         # quotebench with sdk-go v1.64.0, and with #390 applied
 LAB=~/injlab ./bot/batch.sh            # 20 runs, about 15 minutes
 cd bot && python3 export.py ../results/study.json $(ls runs | grep -E '[0-9]\.jsonl$' | sed 's/\.jsonl$//')
-python3 docs/build.py                  # this page</pre>
+python3 docs/build.py                  # this page
+LAB=~/injlab ./bot/pool-batch.sh       # one key vs a pool of keys, 27 runs, about 20 minutes
+cd bot && python3 order.py ../results/pool.json $(ls runs | grep -E '^cmp-.*[0-9]\.jsonl$' | sed 's/\.jsonl$//')</pre>
   <p class="meta">Raw events for every run are in <code>results/</code>. Colors: blue = executed, red with × = the injected rejection, orange triangle = sequence mismatch.</p>
 </main>
 <div id="tip" role="tooltip"></div>

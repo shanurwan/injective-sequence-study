@@ -68,6 +68,9 @@ LAB=~/injlab ./bot/batch.sh          # 20 runs, about 15 minutes
 cd bot && python3 export.py ../results/study.json \
   $(ls runs | grep -E '[0-9]\.jsonl$' | sed 's/\.jsonl$//')   # needs the chain still up
 cd .. && python3 docs/build.py       # the replay page
+LAB=~/injlab ./bot/pool-batch.sh     # one key vs a pool of keys, 27 runs, about 20 minutes
+cd bot && python3 order.py ../results/pool.json \
+  $(ls runs | grep -E '^cmp-.*[0-9]\.jsonl$' | sed 's/\.jsonl$//')   # needs the chain still up
 ```
 
 `results/raw/` holds every event the bot and the node sampler recorded; `results/study.json` is the
@@ -89,6 +92,49 @@ export the page and the tables above come from.
   instead.
 - The median batch update asked for 2.05M gas and used 1.52M. Order txs asked for 12M gas per block on
   average, against the 150M block limit.
+
+## More keys do not make one market faster
+
+The makers above that use many keys give each market its own key. `mainnet/markets.py` read the 172
+blocks in which one of them sent batch updates from two or more keys (from Injective's public explorer
+API) and checked which markets each key touched (`mainnet/markets.json`, counts only):
+
+- The 29-key account quoted 29 markets, one key each. The 17-key one quoted 32 markets, up to 3 per
+  key. In every case each market was quoted by exactly one key.
+- In none of those blocks did two keys of one account update the same market.
+
+The lab shows why. `bot/pool.go` sends one market's updates for one account (t1) through N authz
+grantee keys, each with its own client: a key takes the next update, sends it as a `MsgExec`, and waits
+for its block before taking another. `bot/pool-batch.sh` compares that, on `sdk-go` v1.64.0 as
+released, with one key sending every update (next update as soon as CheckTx accepts the previous one).
+30 s per run, 2 updates signed below the minimum gas price, 3 runs each. `bot/order.py` reads where
+every update executed, from the chain (`results/pool.json`, raw events in `results/pool/`):
+
+| How one account quotes one market | Target | Updates executed per s | Lost, apart from the 2 injected | Blocks ending on an older ladder |
+|---|---|---|---|---|
+| 1 key, v1.64.0 | 20/s | 19.6 to 19.9 | 10, 3, 8 | 0 of 59 (each run) |
+| 1 key, v1.64.0 + #390 | 20/s | 19.9 to 20.0 | 0, 0, 0 | 0 of 59 to 60 |
+| 16 keys, v1.64.0 | 20/s | 19.6 to 19.7 | 0, 0, 0 | 49 to 55 of 57 to 59 |
+| 1 key, v1.64.0 | 40/s | 39.3 to 39.8 | 3, 21, 12 | 0 of 55 to 59 |
+| 1 key, v1.64.0 + #390 | 40/s | 40.0 | 0, 0, 0 | 0 of 58 to 59 |
+| 4 keys, v1.64.0 | 40/s | 7.5 to 7.8 | 0, 0, 0 | 44 to 49 of 58 to 59 |
+| 8 keys, v1.64.0 | 40/s | 15.3 to 15.5 | 0, 0, 0 | 50 to 54 of 58 to 59 |
+| 16 keys, v1.64.0 | 40/s | 30.3 to 30.8 | 0, 0, 0 | 50 to 56 of 57 to 58 |
+| 24 keys, v1.64.0 | 40/s | 39.2 to 39.6 | 0, 0, 0 | 50 to 55 of 57 to 58 |
+
+- A key that waits for its block sends about 1.9 updates/s, so keeping up with 40/s took 24 keys. None
+  lost an update beyond the injected ones.
+- But txs from different keys execute in the order the block puts them in, not the order they were
+  sent. Injective matches at the end of the block, so the ladder the market sees is the one from the
+  account's last update in the block. With several keys, that was an older update than one already
+  executed in 75% to 97% of blocks. When the keys kept up with the rate (24 keys at 40/s, 16 at 20/s),
+  that ladder was a median 226 to 299 ms older than the newest one, and up to about 0.5 s
+  (first run of each).
+- One key keeps its updates in order through its sequence. With v1.64.0 it loses a run of updates after
+  each rejection; with #390 it quoted 40 updates/s, lost only the 2 injected txs, and never left an older
+  ladder resting.
+
+So a market's quote rate depends on how one key handles its sequence, which is what #390 changes.
 
 ## The EVM side: geth and Injective compared
 
@@ -128,7 +174,8 @@ probe gave the same geth numbers and, on Injective, 8, 4, 4 and 26, 4, 4 for the
 ## Limits
 
 Single validator, no network latency, no competing traffic, SYNC broadcasts only. The EVM runs use plain
-transfers and a single geth `--dev` node, not a geth network. On a busier chain the
+transfers and a single geth `--dev` node, not a geth network. With one validator, the same node proposes
+every block; on mainnet the order of txs inside a block depends on the proposer, which is not measured. On a busier chain the
 wait for the commit is longer, so the burst would be too, but that is not measured here.
 
 ## License

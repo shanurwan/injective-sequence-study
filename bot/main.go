@@ -51,6 +51,7 @@ type config struct {
 	out           string
 	faults        []fault
 	seed          int64
+	granteeKeys   []string // pool mode: hex keys of authz grantees that send for the trading account
 }
 
 // fault is something injected at a point in the run.
@@ -73,6 +74,7 @@ type event struct {
 	Codespace string `json:"codespace,omitempty"`
 	Log       string `json:"log,omitempty"`
 	Hash      string `json:"hash,omitempty"`
+	Key       int    `json:"key,omitempty"` // pool mode: which grantee key sent it (1-based)
 	Err       string `json:"err,omitempty"`
 	Height    int64  `json:"height,omitempty"`
 
@@ -153,6 +155,10 @@ func main() {
 	if cfg.privKeyHex == "" {
 		cfg.privKeyHex = os.Getenv("QB_KEY")
 	}
+	// Pool mode: comma-separated hex keys of grantees, from the environment so they stay off the command line.
+	if g := os.Getenv("QB_GRANTEE_KEYS"); g != "" {
+		cfg.granteeKeys = strings.Split(g, ",")
+	}
 	if cfg.marketID == "" || cfg.privKeyHex == "" {
 		log.Fatal("-market and -key (or QB_KEY) are required")
 	}
@@ -223,7 +229,7 @@ func run(cfg config) error {
 		"duration_s": cfg.duration.Seconds(), "gas": cfg.gas, "gas_price": cfg.gasPrice,
 		"orders_per_side": cfg.ordersPerSide, "market": cfg.marketID, "sender": sender.String(),
 		"subaccount": subaccount, "acc_num": accNum, "start_seq": startSeq,
-		"faults": fmt.Sprint(cfg.faults), "t_start": time.Now().UnixNano(),
+		"faults": fmt.Sprint(cfg.faults), "pool_keys": len(cfg.granteeKeys), "t_start": time.Now().UnixNano(),
 	}})
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -238,7 +244,15 @@ func run(cfg config) error {
 	}()
 	time.Sleep(500 * time.Millisecond) // let the stream attach before the first update
 
-	quote(ctx, cfg, client, sender.String(), subHash, rec)
+	if len(cfg.granteeKeys) > 0 {
+		if err := runPool(ctx, cfg, network, client, sender.String(), subHash, rec); err != nil {
+			stopStream()
+			wg.Wait()
+			return err
+		}
+	} else {
+		quote(ctx, cfg, client, sender.String(), subHash, rec)
+	}
 
 	// Keep watching a little so the last updates can land.
 	select {
